@@ -6,7 +6,7 @@
   <title>Clean It | Manual Operativo de Limpieza Institucional</title>
   <meta name="description" content="Wiki operativa de Clean It para capacitación de limpieza institucional.">
   <link rel="icon" href="assets/cleanit-icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="css/styles.css?v=4.0.0">
+  <link rel="stylesheet" href="css/styles.css?v=5.0.0">
 </head>
 <body>
   <div class="app-shell">
@@ -142,6 +142,7 @@
         </form>
 
         <form class="auth-form" id="passwordUpdateForm" hidden>
+          <label class="sr-only">Email<input type="email" name="email" autocomplete="username" tabindex="-1" aria-hidden="true"></label>
           <label>Nueva contraseña<input type="password" name="password" minlength="8" required autocomplete="new-password"></label>
           <button class="primary-button" type="submit">Actualizar contraseña</button>
         </form>
@@ -265,8 +266,8 @@
   </template>
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="js/config.js?v=4.0.0"></script>
-  <script src="js/manual-seed.js?v=4.0.0"></script>
-  <script src="js/app.js?v=4.0.0"></script>
+  <script src="js/config.js?v=5.0.0"></script>
+  <script src="js/manual-seed.js?v=5.0.0"></script>
+  <script src="js/app.js?v=5.0.0"></script>
 </body>
 </html>

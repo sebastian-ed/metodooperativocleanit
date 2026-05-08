@@ -403,3 +403,15 @@ body.training-mode .hero { box-shadow: 0 0 0 6px rgba(14,165,233,.12), var(--sha
   .step-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .step-form label:nth-child(5), .step-form label:nth-child(6), .step-form label:nth-child(7), .step-form .form-row, .step-form button { grid-column: 1 / -1; }
 }
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}

@@ -1,6 +1,7 @@
 (() => {
   const config = window.CLEANIT_SUPABASE_CONFIG || {};
   const seed = window.MANUAL_SEED || [];
+  const STORAGE_KEY = config.storageKey || "cleanit_wiki_auth_v5";
   const hasSupabase = Boolean(
     window.supabase &&
     config.url &&
@@ -14,7 +15,11 @@
           autoRefreshToken: true,
           detectSessionInUrl: true,
           flowType: "pkce",
-          storageKey: config.storageKey || "cleanit_wiki_auth_v4"
+          storageKey: STORAGE_KEY,
+          // En algunos navegadores/GitHub Pages el LockManager de Supabase puede quedar esperando
+          // y bloquear getSession(). Esta app se usa como panel simple, no multi-tab crítico;
+          // por eso usamos un lock directo y dejamos la seguridad en Supabase RLS.
+          lock: async (_name, _acquireTimeout, fn) => await fn()
         }
       })
     : null;
@@ -139,12 +144,13 @@
   }
 
   function clearLocalAuthState() {
-    const configuredKey = config.storageKey || "cleanit_wiki_auth_v4";
     const knownKeys = new Set([
-      configuredKey,
+      STORAGE_KEY,
       "cleanit_wiki_auth_v1",
       "cleanit_wiki_auth_v2",
-      "cleanit_wiki_auth_v4"
+      "cleanit_wiki_auth_v3",
+      "cleanit_wiki_auth_v4",
+      "cleanit_wiki_auth_v5"
     ]);
 
     try {
@@ -155,6 +161,19 @@
       });
     } catch (error) {
       console.warn("No se pudo limpiar la sesión local.", error);
+    }
+  }
+
+  function getStoredAuthSession() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed?.access_token || !parsed?.user) return null;
+      return parsed;
+    } catch (error) {
+      console.warn("No se pudo leer la sesión local almacenada.", error);
+      return null;
     }
   }
 
@@ -188,23 +207,29 @@
 
   async function ensureApprovedAdmin() {
     if (!supabaseClient) return false;
-    if (!state.session?.user) state.session = await safeGetSession();
-    if (!state.session?.user) {
-      showToast("Iniciá sesión nuevamente para editar.", "warning");
-      return false;
-    }
 
-    if (!state.profile) await loadProfile();
+    // Regla central v5: si el perfil ya fue leído como super_admin/admin aprobado,
+    // no volvemos a llamar getSession() antes de guardar. Ese llamado era el bloqueo.
     if (canWriteByProfile(state.profile)) return true;
 
-    // Última defensa: si hay sesión activa, no bloqueamos desde el navegador.
-    // La decisión final la toma Supabase con RLS. Esto evita falsos negativos
-    // cuando el perfil visual figura como super_admin pero el estado local queda viejo.
-    if (state.session?.user) {
-      console.warn("Se permite intentar escritura. Supabase validará RLS.", { profile: state.profile });
-      return true;
+    const storedSession = getStoredAuthSession();
+    if (!state.session?.user && storedSession?.user) {
+      state.session = storedSession;
     }
 
+    if (!state.profile && state.session?.user) await loadProfile();
+    if (canWriteByProfile(state.profile)) return true;
+
+    // Último intento no bloqueante. Si falla, no vaciamos el estado.
+    if (!state.session?.user) {
+      state.session = await safeGetSession({ silent: true, preserveOnFail: true });
+    }
+    if (state.session?.user && !state.profile) await loadProfile();
+    if (canWriteByProfile(state.profile)) return true;
+
+    // No intentamos adivinar más desde el navegador. Si visualmente sos super_admin y falla acá,
+    // el problema está en sesión/auth, no en el rol.
+    showToast("No se pudo confirmar la sesión activa. Cerrá sesión, ingresá de nuevo y reintentá.", "warning");
     return false;
   }
 
@@ -219,20 +244,30 @@
     return raw || fallback;
   }
 
-  async function safeGetSession() {
+  async function safeGetSession(options = {}) {
+    const { silent = false, preserveOnFail = true } = options;
     if (!supabaseClient) return null;
+    if (state.session?.user) return state.session;
+
+    const storedSession = getStoredAuthSession();
+    if (storedSession?.user) {
+      state.session = storedSession;
+    }
+
     try {
-      const { data, error } = await withTimeout(supabaseClient.auth.getSession(), 6500, "La sesión");
+      const { data, error } = await withTimeout(supabaseClient.auth.getSession(), 12000, "La sesión");
       if (error) throw error;
-      return data.session || null;
+      state.session = data.session || state.session || null;
+      return state.session;
     } catch (error) {
-      console.warn("Sesión local inválida o bloqueada. Se continúa sin sesión.", error);
-      state.session = null;
-      state.profile = null;
-      clearLocalAuthState();
-      try { await supabaseClient.auth.signOut({ scope: "local" }); } catch (_) {}
-      showToast("La sesión local estaba trabada. Ingresá nuevamente.", "warning");
-      return null;
+      console.warn("No se pudo confirmar getSession(). Se conserva el estado y Supabase validará RLS.", error);
+      if (!preserveOnFail) {
+        state.session = null;
+        state.profile = null;
+        clearLocalAuthState();
+      }
+      if (!silent && !state.session?.user) showToast("No se pudo confirmar la sesión. Ingresá nuevamente.", "warning");
+      return state.session || null;
     }
   }
 
@@ -458,9 +493,10 @@
       $$("button, input", els.authPanel).forEach(item => item.disabled = true);
       return;
     }
-    state.session = await safeGetSession();
-    if (state.session) {
-      await loadProfile();
+    state.session = await safeGetSession({ silent: true, preserveOnFail: true });
+    if (state.session?.user) await loadProfile();
+
+    if (state.session?.user || state.profile) {
       els.authPanel.hidden = true;
       els.adminDashboard.hidden = false;
       renderAdminStatus();
@@ -474,7 +510,13 @@
   }
 
   async function loadProfile() {
-    if (!supabaseClient || !state.session?.user) return null;
+    if (!supabaseClient) return null;
+    if (!state.session?.user) {
+      const storedSession = getStoredAuthSession();
+      if (storedSession?.user) state.session = storedSession;
+    }
+    if (!state.session?.user) return null;
+
     const { data, error } = await supabaseClient
       .from("profiles")
       .select("*")
@@ -533,11 +575,13 @@
     event.preventDefault();
     if (!supabaseClient) return;
     const formData = new FormData(event.currentTarget);
-    const { error } = await supabaseClient.auth.signInWithPassword({
+    const { data, error } = await supabaseClient.auth.signInWithPassword({
       email: formData.get("email"),
       password: formData.get("password")
     });
     if (error) return showToast(error.message, "danger");
+    state.session = data?.session || null;
+    if (state.session?.user) await loadProfile();
     showToast("Ingreso correcto.");
     await refreshAuthUI();
   }
@@ -688,11 +732,23 @@
 
   async function handleSectionSave(event) {
     event.preventDefault();
-    if (!supabaseClient || !(await ensureApprovedAdmin())) return showToast("Iniciá sesión como administrador para editar.", "danger");
+    if (!supabaseClient) return showToast("Supabase no está configurado.", "danger");
+    if (!(await ensureApprovedAdmin())) return;
+
+    const submitButton = event.currentTarget.querySelector('button[type="submit"]');
+    const previousText = submitButton?.textContent;
+    if (submitButton) {
+      submitButton.disabled = true;
+      submitButton.textContent = "Guardando...";
+    }
+
     const formData = new FormData(event.currentTarget);
     const id = formData.get("id");
     const title = String(formData.get("title") || "").trim();
-    if (!title) return showToast("La sección necesita un título.", "warning");
+    if (!title) {
+      if (submitButton) { submitButton.disabled = false; submitButton.textContent = previousText; }
+      return showToast("La sección necesita un título.", "warning");
+    }
     const payload = {
       title,
       slug: slugify(formData.get("slug") || title),
@@ -706,7 +762,7 @@
       const query = id
         ? supabaseClient.from("manual_sections").update(payload).eq("id", id).select("id").single()
         : supabaseClient.from("manual_sections").insert(payload).select("id").single();
-      const { data, error } = await query;
+      const { data, error } = await withTimeout(query, 15000, "El guardado de la sección");
       if (error) throw error;
       state.activeAdminSectionId = data?.id || id || state.activeAdminSectionId;
       state.activeAdminStepId = null;
@@ -715,18 +771,38 @@
     } catch (error) {
       console.error("Error guardando sección", error);
       showToast(getDbErrorMessage(error, "No se pudo guardar la sección."), "danger");
+    } finally {
+      if (submitButton) {
+        submitButton.disabled = false;
+        submitButton.textContent = previousText;
+      }
     }
   }
 
   async function handleStepSave(event) {
     event.preventDefault();
-    if (!supabaseClient || !(await ensureApprovedAdmin())) return showToast("Iniciá sesión como administrador para editar.", "danger");
+    if (!supabaseClient) return showToast("Supabase no está configurado.", "danger");
+    if (!(await ensureApprovedAdmin())) return;
+
+    const submitButton = event.currentTarget.querySelector('button[type="submit"]');
+    const previousText = submitButton?.textContent;
+    if (submitButton) {
+      submitButton.disabled = true;
+      submitButton.textContent = "Guardando...";
+    }
+
     const formData = new FormData(event.currentTarget);
     const id = formData.get("id");
     const sectionId = formData.get("section_id") || state.activeAdminSectionId;
-    if (!sectionId) return showToast("Seleccioná una sección primero.", "warning");
+    if (!sectionId) {
+      if (submitButton) { submitButton.disabled = false; submitButton.textContent = previousText; }
+      return showToast("Seleccioná una sección primero.", "warning");
+    }
     const title = String(formData.get("title") || "").trim();
-    if (!title) return showToast("El paso necesita un título.", "warning");
+    if (!title) {
+      if (submitButton) { submitButton.disabled = false; submitButton.textContent = previousText; }
+      return showToast("El paso necesita un título.", "warning");
+    }
     const payload = {
       section_id: sectionId,
       title,
@@ -743,7 +819,7 @@
       const query = id
         ? supabaseClient.from("manual_steps").update(payload).eq("id", id).select("id").single()
         : supabaseClient.from("manual_steps").insert(payload).select("id").single();
-      const { data, error } = await query;
+      const { data, error } = await withTimeout(query, 15000, "El guardado del paso");
       if (error) throw error;
       state.activeAdminStepId = data?.id || id || state.activeAdminStepId;
       showToast("Paso guardado.");
@@ -751,6 +827,11 @@
     } catch (error) {
       console.error("Error guardando paso", error);
       showToast(getDbErrorMessage(error, "No se pudo guardar el paso."), "danger");
+    } finally {
+      if (submitButton) {
+        submitButton.disabled = false;
+        submitButton.textContent = previousText;
+      }
     }
   }
 
@@ -933,8 +1014,14 @@
 
   async function initAuth() {
     if (!supabaseClient) return;
-    supabaseClient.auth.onAuthStateChange(async (event, session) => {
-      state.session = session;
+    supabaseClient.auth.onAuthStateChange((event, session) => {
+      if (event === "SIGNED_OUT") {
+        state.session = null;
+        state.profile = null;
+      } else if (session?.user) {
+        state.session = session;
+      }
+
       if (event === "PASSWORD_RECOVERY") {
         openAdminModal();
         els.authPanel.hidden = false;
@@ -944,8 +1031,8 @@
         els.passwordUpdateForm.classList.add("active");
         return;
       }
-      if (["SIGNED_IN", "SIGNED_OUT", "USER_UPDATED"].includes(event)) {
-        await refreshAuthUI();
+      if (["SIGNED_IN", "SIGNED_OUT", "USER_UPDATED", "TOKEN_REFRESHED", "INITIAL_SESSION"].includes(event)) {
+        setTimeout(() => refreshAuthUI(), 0);
       }
     });
     await handleRecoveryCode();
