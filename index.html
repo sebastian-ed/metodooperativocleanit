@@ -178,7 +178,10 @@
                   <label>Orden<input type="number" name="sort_order" min="0" step="1" value="0"></label>
                   <label>Resumen<textarea name="summary" rows="4"></textarea></label>
                   <label class="inline-check"><input type="checkbox" name="is_published" checked> Publicada</label>
-                  <button class="primary-button" type="submit">Guardar sección</button>
+                  <div class="form-actions">
+                    <button class="primary-button" type="submit">Guardar sección</button>
+                    <button class="danger-button" id="deleteSectionBtn" type="button">Eliminar sección</button>
+                  </div>
                 </form>
               </div>
 
@@ -201,7 +204,10 @@
                     <label class="inline-check"><input type="checkbox" name="is_critical"> Paso crítico</label>
                     <label class="inline-check"><input type="checkbox" name="is_published" checked> Publicado</label>
                   </div>
-                  <button class="primary-button" type="submit">Guardar paso</button>
+                  <div class="form-actions">
+                    <button class="primary-button" type="submit">Guardar paso</button>
+                    <button class="danger-button" id="deleteStepBtn" type="button">Eliminar paso</button>
+                  </div>
                 </form>
               </div>
             </div>

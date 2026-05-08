@@ -197,3 +197,12 @@ using (public.is_approved_admin());
 -- Si ejecutaste este SQL después de crear usuarios y nadie quedó como super_admin,
 -- corré manualmente, reemplazando el email:
 -- update public.profiles set role = 'super_admin', status = 'approved', approved = true where email = 'tu-email@empresa.com';
+
+-- V2 - permisos explícitos para proyectos Supabase con grants restrictivos.
+grant usage on schema public to anon, authenticated;
+grant select on public.manual_sections to anon, authenticated;
+grant select on public.manual_steps to anon, authenticated;
+grant select on public.profiles to authenticated;
+grant insert, update, delete on public.manual_sections to authenticated;
+grant insert, update, delete on public.manual_steps to authenticated;
+grant update on public.profiles to authenticated;

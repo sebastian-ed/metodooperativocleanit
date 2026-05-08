@@ -9,7 +9,13 @@
   );
   const supabaseClient = hasSupabase
     ? window.supabase.createClient(config.url, config.anonKey, {
-        auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true }
+        auth: {
+          persistSession: true,
+          autoRefreshToken: true,
+          detectSessionInUrl: true,
+          flowType: "pkce",
+          storageKey: config.storageKey || "cleanit_wiki_auth_v2"
+        }
       })
     : null;
 
@@ -56,6 +62,8 @@
     stepForm: $("#stepForm"),
     newSectionBtn: $("#newSectionBtn"),
     newStepBtn: $("#newStepBtn"),
+    deleteSectionBtn: $("#deleteSectionBtn"),
+    deleteStepBtn: $("#deleteStepBtn"),
     userList: $("#userList"),
     seedButton: $("#seedButton"),
     logoutBtn: $("#logoutBtn"),
@@ -120,6 +128,30 @@
 
   function getRedirectUrl() {
     return config.resetRedirectUrl || `${window.location.origin}${window.location.pathname}`;
+  }
+
+  function withTimeout(promise, ms = 6500, label = "Operación") {
+    let timeoutId;
+    const timeout = new Promise((_, reject) => {
+      timeoutId = setTimeout(() => reject(new Error(`${label} tardó demasiado. Se reinició el estado local de sesión.`)), ms);
+    });
+    return Promise.race([promise, timeout]).finally(() => clearTimeout(timeoutId));
+  }
+
+  async function safeGetSession() {
+    if (!supabaseClient) return null;
+    try {
+      const { data, error } = await withTimeout(supabaseClient.auth.getSession(), 6500, "La sesión");
+      if (error) throw error;
+      return data.session || null;
+    } catch (error) {
+      console.warn("Sesión local inválida o bloqueada. Se continúa sin sesión.", error);
+      state.session = null;
+      state.profile = null;
+      try { await supabaseClient.auth.signOut({ scope: "local" }); } catch (_) {}
+      showToast("La sesión local estaba trabada. Ingresá nuevamente.", "warning");
+      return null;
+    }
   }
 
   function cloneSeed() {
@@ -344,8 +376,7 @@
       $$("button, input", els.authPanel).forEach(item => item.disabled = true);
       return;
     }
-    const { data } = await supabaseClient.auth.getSession();
-    state.session = data.session;
+    state.session = await safeGetSession();
     if (state.session) {
       await loadProfile();
       els.authPanel.hidden = true;
@@ -578,22 +609,33 @@
     if (!supabaseClient || !isApprovedAdmin()) return showToast("No tenés permisos para editar.", "danger");
     const formData = new FormData(event.currentTarget);
     const id = formData.get("id");
+    const title = String(formData.get("title") || "").trim();
+    if (!title) return showToast("La sección necesita un título.", "warning");
     const payload = {
-      title: formData.get("title"),
-      slug: slugify(formData.get("slug") || formData.get("title")),
-      icon: formData.get("icon") || null,
+      title,
+      slug: slugify(formData.get("slug") || title),
+      icon: String(formData.get("icon") || "").trim() || null,
       sort_order: Number(formData.get("sort_order") || 0),
-      summary: formData.get("summary") || "",
+      summary: String(formData.get("summary") || "").trim(),
       is_published: Boolean(formData.get("is_published")),
       updated_at: new Date().toISOString()
     };
-    const query = id
-      ? supabaseClient.from("manual_sections").update(payload).eq("id", id)
-      : supabaseClient.from("manual_sections").insert(payload);
-    const { error } = await query;
-    if (error) return showToast(error.message, "danger");
-    showToast("Sección guardada.");
-    await loadManual();
+    try {
+      const query = id
+        ? supabaseClient.from("manual_sections").update(payload).eq("id", id).select("id").single()
+        : supabaseClient.from("manual_sections").insert(payload).select("id").single();
+      const { data, error } = await query;
+      if (error) throw error;
+      state.activeAdminSectionId = data?.id || id || state.activeAdminSectionId;
+      state.activeAdminStepId = null;
+      showToast("Sección guardada.");
+      await loadManual();
+    } catch (error) {
+      const message = error?.code === "23505"
+        ? "Ya existe una sección con ese slug. Cambiá el slug o el título."
+        : error.message;
+      showToast(message || "No se pudo guardar la sección.", "danger");
+    }
   }
 
   async function handleStepSave(event) {
@@ -603,10 +645,12 @@
     const id = formData.get("id");
     const sectionId = formData.get("section_id") || state.activeAdminSectionId;
     if (!sectionId) return showToast("Seleccioná una sección primero.", "warning");
+    const title = String(formData.get("title") || "").trim();
+    if (!title) return showToast("El paso necesita un título.", "warning");
     const payload = {
       section_id: sectionId,
-      title: formData.get("title"),
-      body: formData.get("body"),
+      title,
+      body: String(formData.get("body") || "").trim(),
       bullets: linesToArray(formData.get("bullets")),
       warnings: linesToArray(formData.get("warnings")),
       checklist: linesToArray(formData.get("checklist")),
@@ -615,12 +659,47 @@
       is_published: Boolean(formData.get("is_published")),
       updated_at: new Date().toISOString()
     };
-    const query = id
-      ? supabaseClient.from("manual_steps").update(payload).eq("id", id)
-      : supabaseClient.from("manual_steps").insert(payload);
-    const { error } = await query;
-    if (error) return showToast(error.message, "danger");
-    showToast("Paso guardado.");
+    try {
+      const query = id
+        ? supabaseClient.from("manual_steps").update(payload).eq("id", id).select("id").single()
+        : supabaseClient.from("manual_steps").insert(payload).select("id").single();
+      const { data, error } = await query;
+      if (error) throw error;
+      state.activeAdminStepId = data?.id || id || state.activeAdminStepId;
+      showToast("Paso guardado.");
+      await loadManual();
+    } catch (error) {
+      showToast(error.message || "No se pudo guardar el paso.", "danger");
+    }
+  }
+
+
+  async function deleteCurrentSection() {
+    if (!supabaseClient || !isApprovedAdmin()) return showToast("No tenés permisos para eliminar.", "danger");
+    const section = state.sections.find(item => item.id === state.activeAdminSectionId);
+    if (!section) return showToast("Seleccioná una sección para eliminar.", "warning");
+    if (!confirm(`Vas a eliminar la sección "${section.title}" y todos sus pasos. Esta acción no se puede deshacer. ¿Continuar?`)) return;
+    const { error } = await supabaseClient.from("manual_sections").delete().eq("id", section.id);
+    if (error) return showToast(error.message || "No se pudo eliminar la sección.", "danger");
+    state.activeAdminSectionId = null;
+    state.activeAdminStepId = null;
+    clearSectionForm();
+    clearStepForm();
+    showToast("Sección eliminada.");
+    await loadManual();
+  }
+
+  async function deleteCurrentStep() {
+    if (!supabaseClient || !isApprovedAdmin()) return showToast("No tenés permisos para eliminar.", "danger");
+    const section = state.sections.find(item => item.id === state.activeAdminSectionId);
+    const step = section?.steps?.find(item => item.id === state.activeAdminStepId || item.id === els.stepForm.elements.id.value);
+    if (!step) return showToast("Seleccioná un paso para eliminar.", "warning");
+    if (!confirm(`Vas a eliminar el paso "${step.title}". Esta acción no se puede deshacer. ¿Continuar?`)) return;
+    const { error } = await supabaseClient.from("manual_steps").delete().eq("id", step.id);
+    if (error) return showToast(error.message || "No se pudo eliminar el paso.", "danger");
+    state.activeAdminStepId = null;
+    clearStepForm();
+    showToast("Paso eliminado.");
     await loadManual();
   }
 
@@ -751,12 +830,22 @@
     els.newSectionBtn.addEventListener("click", clearSectionForm);
     els.newStepBtn.addEventListener("click", clearStepForm);
     els.seedButton.addEventListener("click", seedManualToSupabase);
+    if (els.deleteSectionBtn) els.deleteSectionBtn.addEventListener("click", deleteCurrentSection);
+    if (els.deleteStepBtn) els.deleteStepBtn.addEventListener("click", deleteCurrentStep);
+
     els.logoutBtn.addEventListener("click", async () => {
-      if (supabaseClient) await supabaseClient.auth.signOut();
+      try {
+        if (supabaseClient) await withTimeout(supabaseClient.auth.signOut(), 6500, "El cierre de sesión");
+      } catch (error) {
+        console.warn("No se pudo cerrar la sesión remota, se limpia la sesión local.", error);
+        try { await supabaseClient.auth.signOut({ scope: "local" }); } catch (_) {}
+      }
       state.session = null;
       state.profile = null;
+      els.authPanel.hidden = false;
+      els.adminDashboard.hidden = true;
+      setActiveAuthTab("login");
       showToast("Sesión cerrada.");
-      refreshAuthUI();
     });
   }
 

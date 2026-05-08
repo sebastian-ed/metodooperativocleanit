@@ -2,7 +2,7 @@
 
 App web estática, responsive y mobile first para capacitación operativa del método Clean It 360.
 
-Incluye:
+## Incluye
 
 - Vista pública tipo wiki para operarios.
 - Manual secuencial y didáctico con módulos por tipo de servicio.
@@ -14,7 +14,19 @@ Incluye:
 - Primer usuario como super admin.
 - Aprobación, suspensión y elevación de usuarios admin.
 - Edición de secciones y pasos desde la web.
+- Eliminación de secciones y pasos desde admin.
 - Recuperación de contraseña.
+- Manejo más robusto de sesión local para evitar tener que borrar datos de navegación.
+
+## Correcciones de esta versión
+
+1. Guardado de nuevas secciones y pasos con retorno explícito de Supabase.
+2. Mensajes más claros cuando el slug ya existe o falta información obligatoria.
+3. Nueva clave de sesión `cleanit_wiki_auth_v2` para evitar bloqueos por sesiones anteriores corruptas.
+4. Limpieza local de sesión cuando Supabase tarda demasiado o el token quedó trabado.
+5. Botón **Eliminar sección** con borrado en cascada de sus pasos.
+6. Botón **Eliminar paso**.
+7. SQL de actualización para instalaciones ya publicadas: `supabase/update_v2_guardado_login_eliminar.sql`.
 
 ## Estructura
 
@@ -31,47 +43,25 @@ cleanit_wiki_app/
 ├── assets/
 │   └── cleanit-icon.svg
 └── supabase/
-    └── schema.sql
+    ├── schema.sql
+    └── update_v2_guardado_login_eliminar.sql
 ```
 
-## Instalación rápida en GitHub Pages
+## Actualizar una app ya subida
 
-1. Subí todos los archivos del proyecto a un repositorio de GitHub.
-2. Entrá en **Settings > Pages**.
-3. En **Build and deployment**, elegí:
-   - Source: `Deploy from a branch`
-   - Branch: `main`
-   - Folder: `/root`
-4. Guardá.
-5. Abrí la URL publicada por GitHub Pages.
-
-La app funciona en modo lectura incluso sin Supabase configurado, usando el contenido base de `js/manual-seed.js`. Para usar admin, login y edición, configurá Supabase.
-
-## Configurar Supabase
-
-### 1. Crear proyecto
-
-Creá un proyecto nuevo en Supabase.
-
-### 2. Ejecutar SQL
-
-Entrá en **SQL Editor** y ejecutá completo:
+1. Subí los archivos nuevos al mismo repositorio.
+2. Antes de pisar `js/config.js`, copiá tus credenciales actuales o volvé a pegarlas después del deploy.
+3. En Supabase, entrá en **SQL Editor**.
+4. Ejecutá completo:
 
 ```text
-supabase/schema.sql
+supabase/update_v2_guardado_login_eliminar.sql
 ```
 
-Importante: conviene correr el SQL antes de crear el primer usuario. El trigger incluido hace que el primer usuario registrado sea `super_admin` aprobado.
+5. Hacé commit y push.
+6. Abrí la app, ingresá nuevamente al panel admin y probá guardar una sección simple.
 
-Si ya creaste usuarios antes de ejecutar el SQL, usá esta corrección manual:
-
-```sql
-update public.profiles
-set role = 'super_admin', status = 'approved', approved = true
-where email = 'tu-email@empresa.com';
-```
-
-### 3. Completar config.js
+## Configuración de Supabase
 
 Abrí `js/config.js` y pegá los datos del proyecto:
 
@@ -79,13 +69,14 @@ Abrí `js/config.js` y pegá los datos del proyecto:
 window.CLEANIT_SUPABASE_CONFIG = {
   url: "https://TU-PROYECTO.supabase.co",
   anonKey: "TU_SUPABASE_ANON_PUBLIC_KEY",
-  resetRedirectUrl: ""
+  resetRedirectUrl: "",
+  storageKey: "cleanit_wiki_auth_v2"
 };
 ```
 
 Si dejás `resetRedirectUrl` vacío, la app usa la URL actual.
 
-### 4. Configurar URL de autenticación
+## URL de autenticación
 
 En Supabase:
 
@@ -100,47 +91,24 @@ Configurá:
 
 Esto es necesario para recuperación de contraseña.
 
-### 5. Crear el primer usuario
+## Instalación nueva
 
-1. Abrí la web.
-2. Tocá **Admin**.
-3. Entrá en **Registrarme**.
-4. Creá tu usuario.
+Para una instalación desde cero:
 
-Ese primer usuario queda como `super_admin` si el SQL ya estaba ejecutado.
-
-### 6. Cargar el manual base en Supabase
-
-Una vez logueado como super admin:
-
-1. Entrá a **Admin**.
-2. Abrí **Carga inicial**.
-3. Tocá **Cargar / sincronizar manual base**.
-
-Desde ese momento el contenido se lee desde Supabase y se puede editar desde el panel.
+1. Creá un proyecto en Supabase.
+2. Ejecutá completo `supabase/schema.sql`.
+3. Pegá URL y anon key en `js/config.js`.
+4. Subí la app a GitHub Pages.
+5. Creá el primer usuario desde **Admin > Registrarme**.
+6. Entrá como super admin.
+7. Usá **Carga inicial** para cargar el manual base en Supabase.
 
 ## Flujo de usuarios admin
 
 - Primer usuario: `super_admin`, aprobado automáticamente.
 - Usuarios posteriores: quedan como `admin` pendiente.
-- El super admin puede:
-  - aprobar admins,
-  - suspender admins,
-  - convertir un admin en super admin.
+- El super admin puede aprobar, suspender o elevar usuarios.
 
 ## Recomendación operativa
 
 No des acceso admin a todos los supervisores por defecto. La app está pensada para que muchos lean y pocos editen. Más usuarios editando contenido crítico suele terminar en “alguien tocó algo” y nadie sabe quién fue.
-
-## Personalización
-
-Podés editar:
-
-- Colores y estilo en `css/styles.css`.
-- Contenido base en `js/manual-seed.js`.
-- Textos del panel en `index.html`.
-- Reglas de seguridad en `supabase/schema.sql`.
-
-## Deploy después de cambios
-
-Cada cambio en archivos estáticos requiere hacer commit y push al repositorio. GitHub Pages redeploya automáticamente.
