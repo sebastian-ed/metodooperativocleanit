@@ -14,7 +14,7 @@
           autoRefreshToken: true,
           detectSessionInUrl: true,
           flowType: "pkce",
-          storageKey: config.storageKey || "cleanit_wiki_auth_v2"
+          storageKey: config.storageKey || "cleanit_wiki_auth_v3"
         }
       })
     : null;
@@ -138,6 +138,40 @@
     return Promise.race([promise, timeout]).finally(() => clearTimeout(timeoutId));
   }
 
+  function clearLocalAuthState() {
+    const configuredKey = config.storageKey || "cleanit_wiki_auth_v3";
+    const knownKeys = new Set([
+      configuredKey,
+      "cleanit_wiki_auth_v1",
+      "cleanit_wiki_auth_v2",
+      "cleanit_wiki_auth_v3"
+    ]);
+
+    try {
+      Object.keys(localStorage).forEach(key => {
+        if (knownKeys.has(key) || key.startsWith("cleanit_wiki_auth")) {
+          localStorage.removeItem(key);
+        }
+      });
+    } catch (error) {
+      console.warn("No se pudo limpiar la sesión local.", error);
+    }
+  }
+
+  function hasAdminRole(profile = state.profile) {
+    return ["admin", "super_admin"].includes(profile?.role);
+  }
+
+  function hasApprovedStatus(profile = state.profile) {
+    return profile?.status === "approved" || profile?.approved === true || String(profile?.approved).toLowerCase() === "true";
+  }
+
+  async function ensureApprovedAdmin() {
+    if (!state.profile && state.session?.user) await loadProfile();
+    if (!isApprovedAdmin() && state.session?.user) await loadProfile();
+    return isApprovedAdmin();
+  }
+
   async function safeGetSession() {
     if (!supabaseClient) return null;
     try {
@@ -148,6 +182,7 @@
       console.warn("Sesión local inválida o bloqueada. Se continúa sin sesión.", error);
       state.session = null;
       state.profile = null;
+      clearLocalAuthState();
       try { await supabaseClient.auth.signOut({ scope: "local" }); } catch (_) {}
       showToast("La sesión local estaba trabada. Ingresá nuevamente.", "warning");
       return null;
@@ -408,11 +443,11 @@
   }
 
   function isApprovedAdmin() {
-    return Boolean(state.profile?.approved && state.profile?.status === "approved" && ["admin", "super_admin"].includes(state.profile?.role));
+    return Boolean(hasAdminRole(state.profile) && hasApprovedStatus(state.profile));
   }
 
   function isSuperAdmin() {
-    return Boolean(state.profile?.approved && state.profile?.status === "approved" && state.profile?.role === "super_admin");
+    return Boolean(state.profile?.role === "super_admin" && hasApprovedStatus(state.profile));
   }
 
   function renderAdminStatus() {
@@ -424,7 +459,7 @@
     const statusClass = profile.status || "pending";
     els.adminStatusCard.innerHTML = `
       <strong>${escapeHtml(profile.full_name || profile.email || "Usuario")}</strong>
-      <p class="microcopy">Rol: <span class="badge">${escapeHtml(profile.role)}</span> Estado: <span class="badge ${statusClass}">${escapeHtml(profile.status)}</span></p>
+      <p class="microcopy">Rol: <span class="badge">${escapeHtml(profile.role)}</span> Estado: <span class="badge ${statusClass}">${escapeHtml(profile.status)}</span> Aprobación: <span class="badge ${hasApprovedStatus(profile) ? "approved" : "pending"}">${hasApprovedStatus(profile) ? "habilitada" : "pendiente"}</span></p>
       ${isApprovedAdmin() ? "" : `<p class="microcopy">Tu usuario todavía no está aprobado. Un super admin debe habilitarte antes de editar contenido.</p>`}
     `;
     $$("input, textarea, button", $("#adminContentView")).forEach(element => {
@@ -606,7 +641,7 @@
 
   async function handleSectionSave(event) {
     event.preventDefault();
-    if (!supabaseClient || !isApprovedAdmin()) return showToast("No tenés permisos para editar.", "danger");
+    if (!supabaseClient || !(await ensureApprovedAdmin())) return showToast("No tenés permisos para editar. Ejecutá el SQL update_v3 y volvé a iniciar sesión.", "danger");
     const formData = new FormData(event.currentTarget);
     const id = formData.get("id");
     const title = String(formData.get("title") || "").trim();
@@ -640,7 +675,7 @@
 
   async function handleStepSave(event) {
     event.preventDefault();
-    if (!supabaseClient || !isApprovedAdmin()) return showToast("No tenés permisos para editar.", "danger");
+    if (!supabaseClient || !(await ensureApprovedAdmin())) return showToast("No tenés permisos para editar. Ejecutá el SQL update_v3 y volvé a iniciar sesión.", "danger");
     const formData = new FormData(event.currentTarget);
     const id = formData.get("id");
     const sectionId = formData.get("section_id") || state.activeAdminSectionId;
@@ -675,7 +710,7 @@
 
 
   async function deleteCurrentSection() {
-    if (!supabaseClient || !isApprovedAdmin()) return showToast("No tenés permisos para eliminar.", "danger");
+    if (!supabaseClient || !(await ensureApprovedAdmin())) return showToast("No tenés permisos para eliminar. Ejecutá el SQL update_v3 y volvé a iniciar sesión.", "danger");
     const section = state.sections.find(item => item.id === state.activeAdminSectionId);
     if (!section) return showToast("Seleccioná una sección para eliminar.", "warning");
     if (!confirm(`Vas a eliminar la sección "${section.title}" y todos sus pasos. Esta acción no se puede deshacer. ¿Continuar?`)) return;
@@ -690,7 +725,7 @@
   }
 
   async function deleteCurrentStep() {
-    if (!supabaseClient || !isApprovedAdmin()) return showToast("No tenés permisos para eliminar.", "danger");
+    if (!supabaseClient || !(await ensureApprovedAdmin())) return showToast("No tenés permisos para eliminar. Ejecutá el SQL update_v3 y volvé a iniciar sesión.", "danger");
     const section = state.sections.find(item => item.id === state.activeAdminSectionId);
     const step = section?.steps?.find(item => item.id === state.activeAdminStepId || item.id === els.stepForm.elements.id.value);
     if (!step) return showToast("Seleccioná un paso para eliminar.", "warning");
@@ -749,7 +784,7 @@
   }
 
   async function seedManualToSupabase() {
-    if (!supabaseClient || !isApprovedAdmin()) return showToast("No tenés permisos para cargar contenido.", "danger");
+    if (!supabaseClient || !(await ensureApprovedAdmin())) return showToast("No tenés permisos para cargar contenido. Ejecutá el SQL update_v3 y volvé a iniciar sesión.", "danger");
     if (!confirm("Esto sincroniza el manual base. Si una sección ya existe, reemplaza sus pasos base. ¿Continuar?")) return;
 
     try {
@@ -840,6 +875,7 @@
         console.warn("No se pudo cerrar la sesión remota, se limpia la sesión local.", error);
         try { await supabaseClient.auth.signOut({ scope: "local" }); } catch (_) {}
       }
+      clearLocalAuthState();
       state.session = null;
       state.profile = null;
       els.authPanel.hidden = false;
