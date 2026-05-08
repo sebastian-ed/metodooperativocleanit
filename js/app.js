@@ -14,7 +14,7 @@
           autoRefreshToken: true,
           detectSessionInUrl: true,
           flowType: "pkce",
-          storageKey: config.storageKey || "cleanit_wiki_auth_v3"
+          storageKey: config.storageKey || "cleanit_wiki_auth_v4"
         }
       })
     : null;
@@ -139,12 +139,12 @@
   }
 
   function clearLocalAuthState() {
-    const configuredKey = config.storageKey || "cleanit_wiki_auth_v3";
+    const configuredKey = config.storageKey || "cleanit_wiki_auth_v4";
     const knownKeys = new Set([
       configuredKey,
       "cleanit_wiki_auth_v1",
       "cleanit_wiki_auth_v2",
-      "cleanit_wiki_auth_v3"
+      "cleanit_wiki_auth_v4"
     ]);
 
     try {
@@ -158,18 +158,65 @@
     }
   }
 
+  function profileRole(profile = state.profile) {
+    return String(profile?.role || "").trim().toLowerCase();
+  }
+
+  function profileStatus(profile = state.profile) {
+    return String(profile?.status || "").trim().toLowerCase();
+  }
+
+  function profileApprovedFlag(profile = state.profile) {
+    return profile?.approved === true || String(profile?.approved).trim().toLowerCase() === "true";
+  }
+
   function hasAdminRole(profile = state.profile) {
-    return ["admin", "super_admin"].includes(profile?.role);
+    return ["admin", "super_admin"].includes(profileRole(profile));
   }
 
   function hasApprovedStatus(profile = state.profile) {
-    return profile?.status === "approved" || profile?.approved === true || String(profile?.approved).toLowerCase() === "true";
+    if (profileRole(profile) === "super_admin") return true;
+    return profileStatus(profile) === "approved" || profileApprovedFlag(profile);
+  }
+
+  function canWriteByProfile(profile = state.profile) {
+    const role = profileRole(profile);
+    if (role === "super_admin") return true;
+    if (role === "admin") return hasApprovedStatus(profile);
+    return false;
   }
 
   async function ensureApprovedAdmin() {
-    if (!state.profile && state.session?.user) await loadProfile();
-    if (!isApprovedAdmin() && state.session?.user) await loadProfile();
-    return isApprovedAdmin();
+    if (!supabaseClient) return false;
+    if (!state.session?.user) state.session = await safeGetSession();
+    if (!state.session?.user) {
+      showToast("Iniciá sesión nuevamente para editar.", "warning");
+      return false;
+    }
+
+    if (!state.profile) await loadProfile();
+    if (canWriteByProfile(state.profile)) return true;
+
+    // Última defensa: si hay sesión activa, no bloqueamos desde el navegador.
+    // La decisión final la toma Supabase con RLS. Esto evita falsos negativos
+    // cuando el perfil visual figura como super_admin pero el estado local queda viejo.
+    if (state.session?.user) {
+      console.warn("Se permite intentar escritura. Supabase validará RLS.", { profile: state.profile });
+      return true;
+    }
+
+    return false;
+  }
+
+  function getDbErrorMessage(error, fallback = "No se pudo completar la operación.") {
+    const raw = String(error?.message || "");
+    if (error?.code === "42501" || /row-level security|permission denied|not allowed|violates row-level/i.test(raw)) {
+      return "Supabase bloqueó la operación por permisos/RLS. Ejecutá supabase/update_v4_permisos_robustos.sql y volvé a iniciar sesión.";
+    }
+    if (error?.code === "23505") {
+      return "Ya existe un registro con ese slug. Cambiá el slug o el título.";
+    }
+    return raw || fallback;
   }
 
   async function safeGetSession() {
@@ -447,7 +494,7 @@
   }
 
   function isSuperAdmin() {
-    return Boolean(state.profile?.role === "super_admin" && hasApprovedStatus(state.profile));
+    return Boolean(profileRole(state.profile) === "super_admin");
   }
 
   function renderAdminStatus() {
@@ -463,7 +510,7 @@
       ${isApprovedAdmin() ? "" : `<p class="microcopy">Tu usuario todavía no está aprobado. Un super admin debe habilitarte antes de editar contenido.</p>`}
     `;
     $$("input, textarea, button", $("#adminContentView")).forEach(element => {
-      element.disabled = !isApprovedAdmin();
+      element.disabled = !canWriteByProfile(state.profile);
     });
     $("[data-admin-view='users']").disabled = !isSuperAdmin();
   }
@@ -641,7 +688,7 @@
 
   async function handleSectionSave(event) {
     event.preventDefault();
-    if (!supabaseClient || !(await ensureApprovedAdmin())) return showToast("No tenés permisos para editar. Ejecutá el SQL update_v3 y volvé a iniciar sesión.", "danger");
+    if (!supabaseClient || !(await ensureApprovedAdmin())) return showToast("Iniciá sesión como administrador para editar.", "danger");
     const formData = new FormData(event.currentTarget);
     const id = formData.get("id");
     const title = String(formData.get("title") || "").trim();
@@ -666,16 +713,14 @@
       showToast("Sección guardada.");
       await loadManual();
     } catch (error) {
-      const message = error?.code === "23505"
-        ? "Ya existe una sección con ese slug. Cambiá el slug o el título."
-        : error.message;
-      showToast(message || "No se pudo guardar la sección.", "danger");
+      console.error("Error guardando sección", error);
+      showToast(getDbErrorMessage(error, "No se pudo guardar la sección."), "danger");
     }
   }
 
   async function handleStepSave(event) {
     event.preventDefault();
-    if (!supabaseClient || !(await ensureApprovedAdmin())) return showToast("No tenés permisos para editar. Ejecutá el SQL update_v3 y volvé a iniciar sesión.", "danger");
+    if (!supabaseClient || !(await ensureApprovedAdmin())) return showToast("Iniciá sesión como administrador para editar.", "danger");
     const formData = new FormData(event.currentTarget);
     const id = formData.get("id");
     const sectionId = formData.get("section_id") || state.activeAdminSectionId;
@@ -704,18 +749,19 @@
       showToast("Paso guardado.");
       await loadManual();
     } catch (error) {
-      showToast(error.message || "No se pudo guardar el paso.", "danger");
+      console.error("Error guardando paso", error);
+      showToast(getDbErrorMessage(error, "No se pudo guardar el paso."), "danger");
     }
   }
 
 
   async function deleteCurrentSection() {
-    if (!supabaseClient || !(await ensureApprovedAdmin())) return showToast("No tenés permisos para eliminar. Ejecutá el SQL update_v3 y volvé a iniciar sesión.", "danger");
+    if (!supabaseClient || !(await ensureApprovedAdmin())) return showToast("Iniciá sesión como administrador para eliminar.", "danger");
     const section = state.sections.find(item => item.id === state.activeAdminSectionId);
     if (!section) return showToast("Seleccioná una sección para eliminar.", "warning");
     if (!confirm(`Vas a eliminar la sección "${section.title}" y todos sus pasos. Esta acción no se puede deshacer. ¿Continuar?`)) return;
     const { error } = await supabaseClient.from("manual_sections").delete().eq("id", section.id);
-    if (error) return showToast(error.message || "No se pudo eliminar la sección.", "danger");
+    if (error) return showToast(getDbErrorMessage(error, "No se pudo eliminar la sección."), "danger");
     state.activeAdminSectionId = null;
     state.activeAdminStepId = null;
     clearSectionForm();
@@ -725,13 +771,13 @@
   }
 
   async function deleteCurrentStep() {
-    if (!supabaseClient || !(await ensureApprovedAdmin())) return showToast("No tenés permisos para eliminar. Ejecutá el SQL update_v3 y volvé a iniciar sesión.", "danger");
+    if (!supabaseClient || !(await ensureApprovedAdmin())) return showToast("Iniciá sesión como administrador para eliminar.", "danger");
     const section = state.sections.find(item => item.id === state.activeAdminSectionId);
     const step = section?.steps?.find(item => item.id === state.activeAdminStepId || item.id === els.stepForm.elements.id.value);
     if (!step) return showToast("Seleccioná un paso para eliminar.", "warning");
     if (!confirm(`Vas a eliminar el paso "${step.title}". Esta acción no se puede deshacer. ¿Continuar?`)) return;
     const { error } = await supabaseClient.from("manual_steps").delete().eq("id", step.id);
-    if (error) return showToast(error.message || "No se pudo eliminar el paso.", "danger");
+    if (error) return showToast(getDbErrorMessage(error, "No se pudo eliminar el paso."), "danger");
     state.activeAdminStepId = null;
     clearStepForm();
     showToast("Paso eliminado.");
@@ -784,7 +830,7 @@
   }
 
   async function seedManualToSupabase() {
-    if (!supabaseClient || !(await ensureApprovedAdmin())) return showToast("No tenés permisos para cargar contenido. Ejecutá el SQL update_v3 y volvé a iniciar sesión.", "danger");
+    if (!supabaseClient || !(await ensureApprovedAdmin())) return showToast("Iniciá sesión como administrador para cargar contenido.", "danger");
     if (!confirm("Esto sincroniza el manual base. Si una sección ya existe, reemplaza sus pasos base. ¿Continuar?")) return;
 
     try {

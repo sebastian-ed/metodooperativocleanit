@@ -60,9 +60,8 @@ as $$
     select 1
     from public.profiles p
     where p.id = auth.uid()
-      and p.approved = true
-      and p.status = 'approved'
       and p.role in ('admin', 'super_admin')
+      and (p.approved = true or p.status = 'approved')
   );
 $$;
 
@@ -77,9 +76,8 @@ as $$
     select 1
     from public.profiles p
     where p.id = auth.uid()
-      and p.approved = true
-      and p.status = 'approved'
       and p.role = 'super_admin'
+      and (p.approved = true or p.status = 'approved')
   );
 $$;
 
@@ -120,6 +118,35 @@ drop trigger if exists on_auth_user_created on auth.users;
 create trigger on_auth_user_created
   after insert on auth.users
   for each row execute procedure public.handle_new_user();
+
+-- Mantiene status y approved alineados hacia adelante.
+create or replace function public.normalize_profile_approval()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if new.role = 'super_admin' then
+    new.status := 'approved';
+    new.approved := true;
+  elsif new.status = 'approved' and new.role = 'admin' then
+    new.approved := true;
+  elsif new.approved = true and new.role = 'admin' then
+    new.status := 'approved';
+  elsif new.status in ('pending', 'suspended') then
+    new.approved := false;
+  end if;
+
+  new.updated_at := now();
+  return new;
+end;
+$$;
+
+drop trigger if exists normalize_profile_approval_before_write on public.profiles;
+create trigger normalize_profile_approval_before_write
+  before insert or update on public.profiles
+  for each row execute procedure public.normalize_profile_approval();
 
 -- Limpiar políticas previas si se re-ejecuta el SQL.
 drop policy if exists "profiles_select_own_or_admin" on public.profiles;

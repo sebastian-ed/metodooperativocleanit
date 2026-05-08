@@ -4,5 +4,5 @@ window.CLEANIT_SUPABASE_CONFIG = {
   anonKey: "TU_SUPABASE_ANON_PUBLIC_KEY",
   // Opcional. Si queda vacío, se usa la URL actual de la app.
   resetRedirectUrl: "",
-  storageKey: "cleanit_wiki_auth_v3"
+  storageKey: "cleanit_wiki_auth_v4"
 };
