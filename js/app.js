@@ -1,7 +1,7 @@
 (() => {
   const config = window.CLEANIT_SUPABASE_CONFIG || {};
   const seed = window.MANUAL_SEED || [];
-  const STORAGE_KEY = config.storageKey || "cleanit_wiki_auth_v5";
+  const STORAGE_KEY = config.storageKey || "cleanit_wiki_auth_v6";
   const hasSupabase = Boolean(
     window.supabase &&
     config.url &&
@@ -32,6 +32,8 @@
     profile: null,
     activeAdminSectionId: null,
     activeAdminStepId: null,
+    adminSectionDraft: false,
+    adminStepDraft: false,
     loading: false
   };
 
@@ -150,7 +152,8 @@
       "cleanit_wiki_auth_v2",
       "cleanit_wiki_auth_v3",
       "cleanit_wiki_auth_v4",
-      "cleanit_wiki_auth_v5"
+      "cleanit_wiki_auth_v5",
+      "cleanit_wiki_auth_v6"
     ]);
 
     try {
@@ -208,7 +211,7 @@
   async function ensureApprovedAdmin() {
     if (!supabaseClient) return false;
 
-    // Regla central v5: si el perfil ya fue leído como super_admin/admin aprobado,
+    // Regla central v6: si el perfil ya fue leído como super_admin/admin aprobado,
     // no volvemos a llamar getSession() antes de guardar. Ese llamado era el bloqueo.
     if (canWriteByProfile(state.profile)) return true;
 
@@ -236,7 +239,7 @@
   function getDbErrorMessage(error, fallback = "No se pudo completar la operación.") {
     const raw = String(error?.message || "");
     if (error?.code === "42501" || /row-level security|permission denied|not allowed|violates row-level/i.test(raw)) {
-      return "Supabase bloqueó la operación por permisos/RLS. Ejecutá supabase/update_v4_permisos_robustos.sql y volvé a iniciar sesión.";
+      return "Supabase bloqueó la operación por permisos/RLS. Ejecutá supabase/update_v6_permisos.sql y volvé a iniciar sesión.";
     }
     if (error?.code === "23505") {
       return "Ya existe un registro con ese slug. Cambiá el slug o el título.";
@@ -554,6 +557,7 @@
     $$("input, textarea, button", $("#adminContentView")).forEach(element => {
       element.disabled = !canWriteByProfile(state.profile);
     });
+    updateAdminEditorStateUI();
     $("[data-admin-view='users']").disabled = !isSuperAdmin();
   }
 
@@ -642,25 +646,95 @@
     }
   }
 
-  function renderAdminContent() {
+  function setSectionEditorTitle(text) {
+    const title = $("#sectionFormTitle");
+    if (title) title.textContent = text;
+  }
+
+  function setFormDisabled(form, disabled) {
+    if (!form) return;
+    $$('input, textarea, button', form).forEach(element => {
+      element.disabled = disabled;
+    });
+  }
+
+  function updateAdminEditorStateUI() {
+    const canWrite = canWriteByProfile(state.profile);
+    const editingNewSection = state.adminSectionDraft === true;
+    const editingNewStep = state.adminStepDraft === true;
+
+    setSectionEditorTitle(editingNewSection ? "Nueva sección" : "Editar sección");
+    if (els.deleteSectionBtn) els.deleteSectionBtn.hidden = editingNewSection || !state.activeAdminSectionId;
+    if (els.deleteStepBtn) els.deleteStepBtn.hidden = editingNewStep || !state.activeAdminStepId;
+    if (els.newStepBtn) els.newStepBtn.disabled = !canWrite || editingNewSection || !state.activeAdminSectionId;
+
+    // No se pueden crear pasos hasta que la nueva sección exista en Supabase.
+    setFormDisabled(els.sectionForm, !canWrite);
+    setFormDisabled(els.stepForm, !canWrite || editingNewSection || !state.activeAdminSectionId);
+
+    // Los botones de eliminar siguen la regla anterior aunque el form esté habilitado.
+    if (els.deleteSectionBtn) els.deleteSectionBtn.disabled = !canWrite || editingNewSection || !state.activeAdminSectionId;
+    if (els.deleteStepBtn) els.deleteStepBtn.disabled = !canWrite || editingNewStep || !state.activeAdminStepId;
+  }
+
+  function startNewSection() {
+    state.adminSectionDraft = true;
+    state.adminStepDraft = false;
+    state.activeAdminSectionId = null;
+    state.activeAdminStepId = null;
+    clearSectionForm();
+    clearStepForm();
+    renderAdminContent({ preserveDraft: true });
+    els.sectionForm.elements.title.focus();
+  }
+
+  function startNewStep() {
+    const selected = state.sections.find(section => section.id === state.activeAdminSectionId);
+    if (!selected) {
+      showToast("Primero guardá o seleccioná una sección.", "warning");
+      return;
+    }
+    state.adminStepDraft = true;
+    state.activeAdminStepId = null;
+    clearStepForm();
+    renderStepAdminList({ preserveDraft: true });
+    els.stepForm.elements.title.focus();
+  }
+
+  function renderAdminContent(options = {}) {
     if (!els.sectionAdminList) return;
+    const preserveDraft = options.preserveDraft === true;
     els.sectionAdminList.innerHTML = "";
     state.sections.forEach(section => {
       const button = document.createElement("button");
       button.type = "button";
-      button.className = `list-item ${state.activeAdminSectionId === section.id ? "active" : ""}`;
+      button.className = `list-item ${!state.adminSectionDraft && state.activeAdminSectionId === section.id ? "active" : ""}`;
       button.innerHTML = `<strong>${escapeHtml(section.title)}</strong><small>${escapeHtml(section.slug)} · ${(section.steps || []).length} pasos</small>`;
       button.addEventListener("click", () => selectAdminSection(section.id));
       els.sectionAdminList.appendChild(button);
     });
 
+    if (state.adminSectionDraft) {
+      // Clave del FIX v6: no autoseleccionar la primera sección cuando el usuario está cargando una nueva.
+      // Antes cualquier refresh de sesión/render volvía a Objetivo y estándar Clean It.
+      if (!preserveDraft && !els.sectionForm.elements.id.value) {
+        els.sectionForm.elements.id.value = "";
+      }
+      els.stepAdminList.innerHTML = `<p class="microcopy">Guardá primero la nueva sección. Después vas a poder cargar sus pasos.</p>`;
+      updateAdminEditorStateUI();
+      return;
+    }
+
     if (!state.activeAdminSectionId && state.sections[0]) state.activeAdminSectionId = state.sections[0].id;
     const selected = state.sections.find(section => section.id === state.activeAdminSectionId) || state.sections[0];
     if (selected) fillSectionForm(selected);
     renderStepAdminList();
+    updateAdminEditorStateUI();
   }
 
   function selectAdminSection(sectionId) {
+    state.adminSectionDraft = false;
+    state.adminStepDraft = false;
     state.activeAdminSectionId = sectionId;
     state.activeAdminStepId = null;
     const selected = state.sections.find(section => section.id === sectionId);
@@ -669,6 +743,7 @@
   }
 
   function fillSectionForm(section) {
+    state.adminSectionDraft = false;
     els.sectionForm.elements.id.value = section.id || "";
     els.sectionForm.elements.title.value = section.title || "";
     els.sectionForm.elements.slug.value = section.slug || slugify(section.title);
@@ -677,28 +752,44 @@
     els.sectionForm.elements.summary.value = section.summary || "";
     els.sectionForm.elements.is_published.checked = section.is_published !== false;
     els.stepForm.elements.section_id.value = section.id || "";
+    setSectionEditorTitle("Editar sección");
   }
 
-  function renderStepAdminList() {
+  function renderStepAdminList(options = {}) {
+    const preserveDraft = options.preserveDraft === true;
     els.stepAdminList.innerHTML = "";
     const selected = state.sections.find(section => section.id === state.activeAdminSectionId);
-    if (!selected) return;
+    if (!selected) {
+      updateAdminEditorStateUI();
+      return;
+    }
     (selected.steps || []).forEach(step => {
       const button = document.createElement("button");
       button.type = "button";
-      button.className = `list-item ${state.activeAdminStepId === step.id ? "active" : ""}`;
+      button.className = `list-item ${!state.adminStepDraft && state.activeAdminStepId === step.id ? "active" : ""}`;
       button.innerHTML = `<strong>${escapeHtml(step.title)}</strong><small>Orden ${step.sort_order || 0}${step.is_critical ? " · crítico" : ""}</small>`;
       button.addEventListener("click", () => {
+        state.adminStepDraft = false;
         state.activeAdminStepId = step.id;
         fillStepForm(step);
         renderStepAdminList();
       });
       els.stepAdminList.appendChild(button);
     });
+    if (state.adminStepDraft) {
+      if (preserveDraft) {
+        updateAdminEditorStateUI();
+        return;
+      }
+      state.activeAdminStepId = null;
+      updateAdminEditorStateUI();
+      return;
+    }
     if (!state.activeAdminStepId && selected.steps?.[0]) {
       state.activeAdminStepId = selected.steps[0].id;
       fillStepForm(selected.steps[0]);
     }
+    updateAdminEditorStateUI();
   }
 
   function fillStepForm(step) {
@@ -717,8 +808,13 @@
   function clearSectionForm() {
     els.sectionForm.reset();
     els.sectionForm.elements.id.value = "";
+    els.sectionForm.elements.slug.value = "";
+    els.sectionForm.elements.slug.dataset.manual = "false";
+    els.sectionForm.elements.slug.dataset.lastAutoSlug = "";
+    els.sectionForm.elements.icon.value = "";
     els.sectionForm.elements.sort_order.value = (state.sections.length + 1) * 10;
     els.sectionForm.elements.is_published.checked = true;
+    setSectionEditorTitle("Nueva sección");
   }
 
   function clearStepForm() {
@@ -766,7 +862,9 @@
       if (error) throw error;
       state.activeAdminSectionId = data?.id || id || state.activeAdminSectionId;
       state.activeAdminStepId = null;
-      showToast("Sección guardada.");
+      state.adminSectionDraft = false;
+      state.adminStepDraft = false;
+      showToast(id ? "Sección actualizada." : "Nueva sección guardada.");
       await loadManual();
     } catch (error) {
       console.error("Error guardando sección", error);
@@ -822,7 +920,8 @@
       const { data, error } = await withTimeout(query, 15000, "El guardado del paso");
       if (error) throw error;
       state.activeAdminStepId = data?.id || id || state.activeAdminStepId;
-      showToast("Paso guardado.");
+      state.adminStepDraft = false;
+      showToast(id ? "Paso actualizado." : "Nuevo paso guardado.");
       await loadManual();
     } catch (error) {
       console.error("Error guardando paso", error);
@@ -845,6 +944,8 @@
     if (error) return showToast(getDbErrorMessage(error, "No se pudo eliminar la sección."), "danger");
     state.activeAdminSectionId = null;
     state.activeAdminStepId = null;
+    state.adminSectionDraft = false;
+    state.adminStepDraft = false;
     clearSectionForm();
     clearStepForm();
     showToast("Sección eliminada.");
@@ -860,6 +961,7 @@
     const { error } = await supabaseClient.from("manual_steps").delete().eq("id", step.id);
     if (error) return showToast(getDbErrorMessage(error, "No se pudo eliminar el paso."), "danger");
     state.activeAdminStepId = null;
+    state.adminStepDraft = false;
     clearStepForm();
     showToast("Paso eliminado.");
     await loadManual();
@@ -979,6 +1081,19 @@
       if (event.target === els.adminModal) closeAdminModal();
     });
     els.modulePicker.addEventListener("change", renderDecisionTool);
+    els.sectionForm.elements.title.addEventListener("input", () => {
+      if (!state.adminSectionDraft) return;
+      const slugInput = els.sectionForm.elements.slug;
+      const nextSlug = slugify(els.sectionForm.elements.title.value);
+      const userDidNotEditSlug = slugInput.dataset.manual !== "true";
+      if (userDidNotEditSlug) {
+        slugInput.value = nextSlug;
+        slugInput.dataset.lastAutoSlug = nextSlug;
+      }
+    });
+    els.sectionForm.elements.slug.addEventListener("input", () => {
+      if (state.adminSectionDraft) els.sectionForm.elements.slug.dataset.manual = "true";
+    });
 
     $$('[data-auth-tab]').forEach(button => button.addEventListener("click", () => setActiveAuthTab(button.dataset.authTab)));
     $$('[data-admin-view]').forEach(button => button.addEventListener("click", () => setAdminView(button.dataset.adminView)));
@@ -989,8 +1104,8 @@
     els.passwordUpdateForm.addEventListener("submit", handlePasswordUpdate);
     els.sectionForm.addEventListener("submit", handleSectionSave);
     els.stepForm.addEventListener("submit", handleStepSave);
-    els.newSectionBtn.addEventListener("click", clearSectionForm);
-    els.newStepBtn.addEventListener("click", clearStepForm);
+    els.newSectionBtn.addEventListener("click", startNewSection);
+    els.newStepBtn.addEventListener("click", startNewStep);
     els.seedButton.addEventListener("click", seedManualToSupabase);
     if (els.deleteSectionBtn) els.deleteSectionBtn.addEventListener("click", deleteCurrentSection);
     if (els.deleteStepBtn) els.deleteStepBtn.addEventListener("click", deleteCurrentStep);
